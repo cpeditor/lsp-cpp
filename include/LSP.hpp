@@ -536,14 +536,20 @@ struct TextDocumentContentChangeEvent
     /// The new text of the range/document.
     std::string text;
 };
-JSON_SERIALIZE(TextDocumentContentChangeEvent, MAP_JSON(MAP_KEY(range), MAP_KEY(rangeLength), MAP_KEY(text)), {})
+JSON_SERIALIZE(TextDocumentContentChangeEvent, {
+    MAP_JSON(MAP_KEY(text))
+    if (value.range)
+        j["range"] = *value.range;
+    if (value.rangeLength)
+        j["rangeLength"] = *value.rangeLength;
+}, {})
 
 struct DidChangeTextDocumentParams
 {
     /// The document that did change. The version number points
     /// to the version after all provided content changes have
     /// been applied.
-    TextDocumentIdentifier textDocument;
+    VersionedTextDocumentIdentifier textDocument;
 
     /// The actual content changes.
     std::vector<TextDocumentContentChangeEvent> contentChanges;
@@ -554,8 +560,11 @@ struct DidChangeTextDocumentParams
     /// This is a clangd extension.
     option<bool> wantDiagnostics;
 };
-JSON_SERIALIZE(DidChangeTextDocumentParams,
-               MAP_JSON(MAP_KEY(textDocument), MAP_KEY(contentChanges), MAP_KEY(wantDiagnostics)), {})
+JSON_SERIALIZE(DidChangeTextDocumentParams, {
+    MAP_JSON(MAP_KEY(textDocument), MAP_KEY(contentChanges))
+    if (value.wantDiagnostics)
+        j["wantDiagnostics"] = *value.wantDiagnostics;
+}, {})
 
 enum class FileChangeType
 {
@@ -936,13 +945,21 @@ struct CompletionContext
     /// Is undefined if `triggerKind !== CompletionTriggerKind.TriggerCharacter`
     option<TextType> triggerCharacter;
 };
-JSON_SERIALIZE(CompletionContext, MAP_JSON(MAP_KEY(triggerKind), MAP_KEY(triggerCharacter)), {})
+JSON_SERIALIZE(CompletionContext, {
+    MAP_JSON(MAP_KEY(triggerKind))
+    if (value.triggerCharacter)
+        j["triggerCharacter"] = *value.triggerCharacter;
+}, {})
 
 struct CompletionParams : TextDocumentPositionParams
 {
     option<CompletionContext> context;
 };
-JSON_SERIALIZE(CompletionParams, MAP_JSON(MAP_KEY(context), MAP_KEY(textDocument), MAP_KEY(position)), {})
+JSON_SERIALIZE(CompletionParams, {
+    MAP_JSON(MAP_KEY(textDocument), MAP_KEY(position))
+    if (value.context)
+        j["context"] = *value.context;
+}, {})
 
 struct MarkupContent
 {
