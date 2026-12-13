@@ -549,7 +549,7 @@ struct DidChangeTextDocumentParams
     /// The document that did change. The version number points
     /// to the version after all provided content changes have
     /// been applied.
-    VersionedTextDocumentIdentifier textDocument;
+    TextDocumentIdentifier textDocument;
 
     /// The actual content changes.
     std::vector<TextDocumentContentChangeEvent> contentChanges;
@@ -560,11 +560,8 @@ struct DidChangeTextDocumentParams
     /// This is a clangd extension.
     option<bool> wantDiagnostics;
 };
-JSON_SERIALIZE(DidChangeTextDocumentParams, {
-    MAP_JSON(MAP_KEY(textDocument), MAP_KEY(contentChanges))
-    if (value.wantDiagnostics)
-        j["wantDiagnostics"] = *value.wantDiagnostics;
-}, {})
+JSON_SERIALIZE(DidChangeTextDocumentParams,
+               MAP_JSON(MAP_KEY(textDocument), MAP_KEY(contentChanges), MAP_KEY(wantDiagnostics)), {})
 
 enum class FileChangeType
 {
@@ -955,11 +952,7 @@ struct CompletionParams : TextDocumentPositionParams
 {
     option<CompletionContext> context;
 };
-JSON_SERIALIZE(CompletionParams, {
-    MAP_JSON(MAP_KEY(textDocument), MAP_KEY(position))
-    if (value.context)
-        j["context"] = *value.context;
-}, {})
+JSON_SERIALIZE(CompletionParams, MAP_JSON(MAP_KEY(context), MAP_KEY(textDocument), MAP_KEY(position)), {})
 
 struct MarkupContent
 {

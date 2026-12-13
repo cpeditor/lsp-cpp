@@ -9,7 +9,6 @@
 #include <QObject>
 #include <QProcess>
 #include <cstdint>
-#include <map>
 
 class LSPClient : public QObject
 {
@@ -102,10 +101,10 @@ class LSPClient : public QObject
     bool hasInitialized = false;
     QByteArray readBuffer;
     std::uint64_t lastRequestID = 0;
-    std::map<std::string, int> documentVersions;
 
     void writeToServer(const QByteArray &content);
 
+    QJsonDocument toJSONDoc(json &nlohman);
     json toNlohmann(const QJsonDocument &doc);
 
     void notify(string_ref method, json value);

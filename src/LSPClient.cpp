@@ -37,17 +37,14 @@ void LSPClient::onClientReadyReadStdout()
         if (headerEnd == -1)
             break; // No complete header yet
 
-        int contentLength = 0;
+        auto lenStart = readBuffer.indexOf("Content-Length: ");
+        if (lenStart == -1 || lenStart > headerEnd)
+            break;
+
+        lenStart += 16; // skip "Content-Length: "
+        const auto lenEnd = readBuffer.indexOf("\r\n", lenStart);
         bool ok = false;
-        for (const QByteArray &line : readBuffer.left(headerEnd).split('\n'))
-        {
-            const auto colon = line.indexOf(':');
-            if (colon >= 0 && line.left(colon).compare("Content-Length", Qt::CaseInsensitive) == 0)
-            {
-                contentLength = line.mid(colon + 1).trimmed().toInt(&ok);
-                break;
-            }
-        }
+        const int contentLength = readBuffer.mid(lenStart, lenEnd - lenStart).toInt(&ok);
 
         if (!ok || contentLength < 0)
         {
@@ -60,25 +57,24 @@ void LSPClient::onClientReadyReadStdout()
             break; // Incomplete message body, wait for more data
 
         QByteArray payload = readBuffer.mid(messageStart, contentLength);
-        readBuffer.remove(0, messageStart + contentLength);
+        readBuffer = readBuffer.mid(messageStart + contentLength);
 
-        QJsonParseError parseError{};
-        auto msg = QJsonDocument::fromJson(payload, &parseError);
+        QJsonParseError error{};
+        auto msg = QJsonDocument::fromJson(payload, &error);
 
-        if (parseError.error != QJsonParseError::NoError || !msg.isObject())
+        if (error.error != QJsonParseError::NoError || !msg.isObject())
             continue;
 
-        const auto obj = msg.object();
-        const auto id = obj.value("id");
-        const auto method = obj.value("method").toString();
+        auto obj = msg.object();
 
-        if (!id.isUndefined())
+        if (obj.contains("id"))
         {
-            if (!method.isEmpty())
+            const auto id = obj.value("id");
+            if (obj.contains("method"))
             {
-                const auto params = obj.value("params");
-                emit requestReceived(method, params, id);
-                emit onRequest(method, (params.isUndefined() ? obj.value("param") : params).toObject(), id.toObject());
+                const auto method = obj["method"].toString();
+                emit requestReceived(method, obj.value("params"), id);
+                emit onRequest(method, obj["param"].toObject(), id.toObject());
             }
             else if (obj.contains("result"))
             {
@@ -88,14 +84,17 @@ void LSPClient::onClientReadyReadStdout()
             }
             else if (obj.contains("error"))
             {
-                const auto error = obj.value("error").toObject();
-                emit errorReceived(id, error);
-                emit onError(id.toObject(), error);
+                const auto rpcError = obj["error"].toObject();
+                emit errorReceived(id, rpcError);
+                emit onError(id.toObject(), rpcError);
             }
         }
-        else if (!method.isEmpty())
+        else if (obj.contains("method"))
         {
-            emit onNotify(method, obj.value("params").toObject());
+            if (obj.contains("params"))
+            {
+                emit onNotify(obj["method"].toString(), obj["params"].toObject());
+            }
         }
     }
 }
@@ -158,14 +157,12 @@ void LSPClient::didOpen(DocumentUri uri, string_ref text, string_ref languageId,
     params.textDocument.text = text;
     params.textDocument.languageId = languageId;
     params.textDocument.version = version;
-    documentVersions[uri.str()] = version;
     SendNotification("textDocument/didOpen", params);
 }
 void LSPClient::didClose(DocumentUri uri)
 {
     DidCloseTextDocumentParams params;
     params.textDocument.uri = uri;
-    documentVersions.erase(uri.str());
     SendNotification("textDocument/didClose", params);
 }
 void LSPClient::didChange(DocumentUri uri, std::vector<TextDocumentContentChangeEvent> &changes,
@@ -173,12 +170,12 @@ void LSPClient::didChange(DocumentUri uri, std::vector<TextDocumentContentChange
 {
     DidChangeTextDocumentParams params;
     params.textDocument.uri = uri;
-    auto &lastVersion = documentVersions[uri.str()];
-    lastVersion = version ? *version : lastVersion + 1;
-    params.textDocument.version = lastVersion;
     params.contentChanges = std::move(changes);
     params.wantDiagnostics = wantDiagnostics;
-    SendNotification("textDocument/didChange", params);
+    json payload = params;
+    if (version)
+        payload["textDocument"]["version"] = *version;
+    SendNotification("textDocument/didChange", std::move(payload));
 }
 RequestID LSPClient::rangeFomatting(DocumentUri uri, Range range)
 {
@@ -408,19 +405,21 @@ json LSPClient::toNlohmann(const QJsonDocument &doc)
     return doc.isNull() ? json() : json::parse(doc.toJson(QJsonDocument::Compact).toStdString());
 }
 
+QJsonDocument LSPClient::toJSONDoc(json &nlohman)
+{
+    QString rawStr = QString::fromStdString(nlohman.dump());
+    return QJsonDocument::fromJson(rawStr.toLocal8Bit());
+}
+
 void LSPClient::notify(string_ref method, json value)
 {
-    json payload = {{"jsonrpc", "2.0"}, {"method", method}};
-    if (!value.is_null())
-        payload["params"] = std::move(value);
+    json payload = {{"jsonrpc", "2.0"}, {"method", method}, {"params", value}};
     writeToServer(QByteArray::fromStdString(payload.dump()));
 }
 
 void LSPClient::request(string_ref method, json param, RequestID id)
 {
-    json rpc = {{"jsonrpc", "2.0"}, {"id", id}, {"method", method}};
-    if (!param.is_null())
-        rpc["params"] = std::move(param);
+    json rpc = {{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", param}};
     writeToServer(QByteArray::fromStdString(rpc.dump()));
 }
 
