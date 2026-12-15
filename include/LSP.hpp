@@ -536,7 +536,13 @@ struct TextDocumentContentChangeEvent
     /// The new text of the range/document.
     std::string text;
 };
-JSON_SERIALIZE(TextDocumentContentChangeEvent, MAP_JSON(MAP_KEY(range), MAP_KEY(rangeLength), MAP_KEY(text)), {})
+JSON_SERIALIZE(TextDocumentContentChangeEvent, {
+    MAP_JSON(MAP_KEY(text))
+    if (value.range)
+        j["range"] = *value.range;
+    if (value.rangeLength)
+        j["rangeLength"] = *value.rangeLength;
+}, {})
 
 struct DidChangeTextDocumentParams
 {
@@ -936,7 +942,11 @@ struct CompletionContext
     /// Is undefined if `triggerKind !== CompletionTriggerKind.TriggerCharacter`
     option<TextType> triggerCharacter;
 };
-JSON_SERIALIZE(CompletionContext, MAP_JSON(MAP_KEY(triggerKind), MAP_KEY(triggerCharacter)), {})
+JSON_SERIALIZE(CompletionContext, {
+    MAP_JSON(MAP_KEY(triggerKind))
+    if (value.triggerCharacter)
+        j["triggerCharacter"] = *value.triggerCharacter;
+}, {})
 
 struct CompletionParams : TextDocumentPositionParams
 {

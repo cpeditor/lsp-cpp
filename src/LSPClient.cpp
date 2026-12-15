@@ -18,6 +18,8 @@ LSPClient::LSPClient(QString path, QStringList args)
     connect(clientProcess, SIGNAL(readyReadStandardError()), this, SLOT(onClientReadyReadStderr()));
     connect(clientProcess, SIGNAL(finished(int, QProcess::ExitStatus)), this,
             SLOT(onClientFinished(int, QProcess::ExitStatus)));
+    connect(clientProcess, &QProcess::started, this, &LSPClient::flushWriteBuffer);
+    connect(clientProcess, &QProcess::bytesWritten, this, &LSPClient::flushWriteBuffer);
 
     clientProcess->start();
 }
@@ -31,33 +33,31 @@ void LSPClient::onClientReadyReadStdout()
     // Process all complete messages in the buffer
     while (true)
     {
-        int headerEnd = readBuffer.indexOf("\r\n\r\n");
+        const auto headerEnd = readBuffer.indexOf("\r\n\r\n");
         if (headerEnd == -1)
             break; // No complete header yet
 
-        int lenStart = readBuffer.indexOf("Content-Length: ");
+        auto lenStart = readBuffer.indexOf("Content-Length: ");
         if (lenStart == -1 || lenStart > headerEnd)
             break;
 
         lenStart += 16; // skip "Content-Length: "
-        int lenEnd = readBuffer.indexOf("\r\n", lenStart);
+        const auto lenEnd = readBuffer.indexOf("\r\n", lenStart);
         bool ok = false;
-        int contentLength = readBuffer.mid(lenStart, lenEnd - lenStart).toInt(&ok);
+        const int contentLength = readBuffer.mid(lenStart, lenEnd - lenStart).toInt(&ok);
 
-        if (!ok)
+        if (!ok || contentLength < 0)
         {
             readBuffer.clear();
             break;
         }
 
-        int messageStart = headerEnd + 4;
-        int totalMessageSize = messageStart + contentLength;
-
-        if (readBuffer.size() < totalMessageSize)
+        const auto messageStart = headerEnd + 4;
+        if (contentLength > readBuffer.size() - messageStart)
             break; // Incomplete message body, wait for more data
 
         QByteArray payload = readBuffer.mid(messageStart, contentLength);
-        readBuffer = readBuffer.mid(totalMessageSize);
+        readBuffer = readBuffer.mid(messageStart + contentLength);
 
         QJsonParseError error{};
         auto msg = QJsonDocument::fromJson(payload, &error);
@@ -69,17 +69,24 @@ void LSPClient::onClientReadyReadStdout()
 
         if (obj.contains("id"))
         {
+            const auto id = obj.value("id");
             if (obj.contains("method"))
             {
-                emit onRequest(obj["method"].toString(), obj["param"].toObject(), obj["id"].toObject());
+                const auto method = obj["method"].toString();
+                emit requestReceived(method, obj.value("params"), id);
+                emit onRequest(method, obj["param"].toObject(), id.toObject());
             }
             else if (obj.contains("result"))
             {
-                emit onResponse(obj["id"].toObject(), obj["result"].toObject());
+                const auto result = obj.value("result");
+                emit responseReceived(id, result);
+                emit onResponse(id.toObject(), result.toObject());
             }
             else if (obj.contains("error"))
             {
-                emit onError(obj["id"].toObject(), obj["error"].toObject());
+                const auto rpcError = obj["error"].toObject();
+                emit errorReceived(id, rpcError);
+                emit onError(id.toObject(), rpcError);
             }
         }
         else if (obj.contains("method"))
@@ -110,7 +117,7 @@ void LSPClient::onClientFinished(int exitCode, QProcess::ExitStatus status)
 }
 
 // Protocol methods
-RequestID LSPClient::initialize(option<DocumentUri> rootUri)
+RequestID LSPClient::initialize(option<DocumentUri> rootUri, const QJsonObject &capabilities)
 {
     if (hasInitialized)
         return "[Didn't send request because the server is already initialized]";
@@ -118,7 +125,10 @@ RequestID LSPClient::initialize(option<DocumentUri> rootUri)
     InitializeParams params;
     params.processId = static_cast<unsigned int>(QCoreApplication::applicationPid());
     params.rootUri = rootUri;
-    return SendRequest("initialize", params);
+    json payload = params;
+    if (!capabilities.isEmpty())
+        payload["capabilities"] = toNlohmann(QJsonDocument(capabilities));
+    return SendRequest("initialize", std::move(payload));
 }
 RequestID LSPClient::shutdown()
 {
@@ -134,18 +144,19 @@ void LSPClient::exit()
 }
 void LSPClient::initialized()
 {
-    SendNotification("initialized", json());
+    SendNotification("initialized", json::object());
 }
 RequestID LSPClient::registerCapability()
 {
     return SendRequest("client/registerCapability", json());
 }
-void LSPClient::didOpen(DocumentUri uri, string_ref text, string_ref languageId = "cpp")
+void LSPClient::didOpen(DocumentUri uri, string_ref text, string_ref languageId, int version)
 {
     DidOpenTextDocumentParams params;
     params.textDocument.uri = uri;
     params.textDocument.text = text;
     params.textDocument.languageId = languageId;
+    params.textDocument.version = version;
     SendNotification("textDocument/didOpen", params);
 }
 void LSPClient::didClose(DocumentUri uri)
@@ -155,13 +166,16 @@ void LSPClient::didClose(DocumentUri uri)
     SendNotification("textDocument/didClose", params);
 }
 void LSPClient::didChange(DocumentUri uri, std::vector<TextDocumentContentChangeEvent> &changes,
-                          option<bool> wantDiagnostics)
+                          option<bool> wantDiagnostics, option<int> version)
 {
     DidChangeTextDocumentParams params;
     params.textDocument.uri = uri;
     params.contentChanges = std::move(changes);
     params.wantDiagnostics = wantDiagnostics;
-    SendNotification("textDocument/didChange", params);
+    json payload = params;
+    if (version)
+        payload["textDocument"]["version"] = *version;
+    SendNotification("textDocument/didChange", std::move(payload));
 }
 RequestID LSPClient::rangeFomatting(DocumentUri uri, Range range)
 {
@@ -333,10 +347,20 @@ void LSPClient::sendNotification(string_ref method, QJsonDocument &jsonDoc)
 
 RequestID LSPClient::sendRequest(string_ref method, QJsonDocument &jsonDoc)
 {
-    std::string id = method.str();
-    json doc = toNlohmann(jsonDoc);
-    request(method, doc, id);
-    return id;
+    return SendRequest(method, toNlohmann(jsonDoc));
+}
+
+void LSPClient::sendResponse(const QJsonValue &id, const QJsonValue &result)
+{
+    const QJsonObject response{{"jsonrpc", "2.0"}, {"id", id}, {"result", result}};
+    writeToServer(QJsonDocument(response).toJson(QJsonDocument::Compact));
+}
+
+void LSPClient::sendErrorResponse(const QJsonValue &id, int code, const QString &message)
+{
+    const QJsonObject error{{"code", code}, {"message", message}};
+    const QJsonObject response{{"jsonrpc", "2.0"}, {"id", id}, {"error", error}};
+    writeToServer(QJsonDocument(response).toJson(QJsonDocument::Compact));
 }
 
 // general send and notify
@@ -347,29 +371,38 @@ void LSPClient::SendNotification(string_ref method, json jsonDoc)
 
 RequestID LSPClient::SendRequest(string_ref method, json jsonDoc)
 {
-    std::string id = method.str();
+    const std::string id = std::to_string(++lastRequestID);
     request(method, std::move(jsonDoc), id);
     return id;
 }
 
 // private
 
-void LSPClient::writeToServer(std::string &content)
+void LSPClient::writeToServer(const QByteArray &content)
 {
-    writeToServerBuffer.push_back("Content-Length: " + std::to_string(content.length()) + "\r\n");
-    writeToServerBuffer.push_back("\r\n");
-    writeToServerBuffer.push_back(content);
-    if (clientProcess != nullptr && clientProcess->state() == QProcess::Running)
-    {
-        for (auto s : writeToServerBuffer)
-            clientProcess->write(s.c_str());
-        writeToServerBuffer.clear();
-    }
+    if (clientProcess->state() == QProcess::NotRunning)
+        return;
+
+    writeBuffer.append("Content-Length: ");
+    writeBuffer.append(QByteArray::number(content.size()));
+    writeBuffer.append("\r\n\r\n");
+    writeBuffer.append(content);
+    flushWriteBuffer();
 }
 
-json LSPClient::toNlohmann(QJsonDocument &doc)
+void LSPClient::flushWriteBuffer()
 {
-    return json{doc.toJson().toStdString()};
+    if (clientProcess->state() != QProcess::Running || writeBuffer.isEmpty())
+        return;
+
+    const auto written = clientProcess->write(writeBuffer);
+    if (written > 0)
+        writeBuffer.remove(0, written);
+}
+
+json LSPClient::toNlohmann(const QJsonDocument &doc)
+{
+    return doc.isNull() ? json() : json::parse(doc.toJson(QJsonDocument::Compact).toStdString());
 }
 
 QJsonDocument LSPClient::toJSONDoc(json &nlohman)
@@ -381,15 +414,13 @@ QJsonDocument LSPClient::toJSONDoc(json &nlohman)
 void LSPClient::notify(string_ref method, json value)
 {
     json payload = {{"jsonrpc", "2.0"}, {"method", method}, {"params", value}};
-    std::string content = payload.dump();
-    writeToServer(content);
+    writeToServer(QByteArray::fromStdString(payload.dump()));
 }
 
 void LSPClient::request(string_ref method, json param, RequestID id)
 {
     json rpc = {{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", param}};
-    std::string content = rpc.dump();
-    writeToServer(content);
+    writeToServer(QByteArray::fromStdString(rpc.dump()));
 }
 
 LSPClient::~LSPClient()

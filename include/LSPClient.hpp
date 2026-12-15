@@ -5,8 +5,10 @@
 #include "LSPUri.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QObject>
 #include <QProcess>
+#include <cstdint>
 
 class LSPClient : public QObject
 {
@@ -26,7 +28,7 @@ class LSPClient : public QObject
     ~LSPClient() final;
 
     // LSP methods Requests to send to server
-    RequestID initialize(option<DocumentUri> rootUri = {});
+    RequestID initialize(option<DocumentUri> rootUri = {}, const QJsonObject &capabilities = {});
     RequestID shutdown();
     RequestID sync();
     RequestID registerCapability();
@@ -61,16 +63,23 @@ class LSPClient : public QObject
     // LSP methods notifications to Send to server
     void exit();
     void initialized();
-    void didOpen(DocumentUri uri, string_ref code, string_ref lang);
+    void didOpen(DocumentUri uri, string_ref code, string_ref lang, int version = 0);
     void didClose(DocumentUri uri);
     void didChange(DocumentUri uri, std::vector<TextDocumentContentChangeEvent> &changes,
-                   option<bool> wantDiagnostics = {});
+                   option<bool> wantDiagnostics = {}, option<int> version = {});
 
     // General sender and requester for sever
     void sendNotification(string_ref method, QJsonDocument &jsonDoc);
     RequestID sendRequest(string_ref method, QJsonDocument &jsonDoc);
+    void sendResponse(const QJsonValue &id, const QJsonValue &result);
+    void sendErrorResponse(const QJsonValue &id, int code, const QString &message);
 
   signals:
+    // The typed signals preserve JSON-RPC IDs, scalar values and array results.
+    void responseReceived(const QJsonValue &id, const QJsonValue &result);
+    void requestReceived(const QString &method, const QJsonValue &params, const QJsonValue &id);
+    void errorReceived(const QJsonValue &id, const QJsonObject &error);
+
     void onNotify(QString method, QJsonObject param);
     void onResponse(QJsonObject id, QJsonObject response);
     void onRequest(QString method, QJsonObject param, QJsonObject id);
@@ -84,17 +93,19 @@ class LSPClient : public QObject
     void onClientReadyReadStderr();
     void onClientError(QProcess::ProcessError error);
     void onClientFinished(int exitCode, QProcess::ExitStatus status);
+    void flushWriteBuffer();
 
   private:
     QProcess *clientProcess = nullptr;
-    std::vector<std::string> writeToServerBuffer;
+    QByteArray writeBuffer;
     bool hasInitialized = false;
     QByteArray readBuffer;
+    std::uint64_t lastRequestID = 0;
 
-    void writeToServer(std::string &in);
+    void writeToServer(const QByteArray &content);
 
     QJsonDocument toJSONDoc(json &nlohman);
-    json toNlohmann(QJsonDocument &doc);
+    json toNlohmann(const QJsonDocument &doc);
 
     void notify(string_ref method, json value);
     void request(string_ref mthod, json param, RequestID id);
